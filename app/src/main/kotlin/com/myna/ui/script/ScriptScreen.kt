@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,8 +55,12 @@ import com.myna.core.playback.WordTimeline
 import com.myna.media.SourcePlayback
 import com.myna.ui.entry.SegmentPreviewPlayer
 
-/** 🎧를 누르고 있는 동안의 상태. */
-private enum class HoldMode { IDLE, PLAYING, REWINDING }
+/**
+ * 듣기 상태.
+ * - PLAYING: 🎧를 누르고 있는 동안. 떼면 되감는다.
+ * - TAPPED: 문장의 한 곳을 눌러 거기서부터 듣는 중. 누르고 있지 않아도 문장 끝까지 듣고 되감는다.
+ */
+private enum class HoldMode { IDLE, PLAYING, TAPPED, REWINDING }
 
 /**
  * 영상의 전체 스크립트. 문장마다 영어·한글 뜻(·발음)을 보여 준다.
@@ -117,6 +122,24 @@ internal fun ScriptScreen(
         player.playFrom(PlaybackSegment(head.toInt(), spanEnd + padding), playbackRate) { reachedEnd = true }
     }
 
+    /**
+     * 문장의 [charIndex]번째 글자를 눌렀다 — 그 글자가 든 단어부터 문장 끝까지 들려준다.
+     * 되감기는 중이든, 🎧를 쓰지 않았든 상관없다.
+     */
+    fun tap(position: Int, sentence: Sentence, charIndex: Int) {
+        val player = playback ?: return
+        val (_, spanEnd) = WordTimeline.span(sentence)
+        val start = WordTimeline.timeAtChar(WordTimeline.build(sentence), charIndex) ?: return
+        if (active != position) player.pause()
+        active = position
+        // 누른 곳 앞은 들은 것으로 칠해 두고 거기서부터 이어 칠한다.
+        head = start.toFloat()
+        reachedEnd = false
+        playerMessage = null
+        mode = HoldMode.TAPPED
+        player.playFrom(PlaybackSegment(start, spanEnd + padding), playbackRate) { reachedEnd = true }
+    }
+
     fun release() {
         if (mode != HoldMode.PLAYING) return
         playback?.pause()
@@ -135,7 +158,7 @@ internal fun ScriptScreen(
             val elapsedMs = (now - last) / 1_000_000f
             last = now
             when (mode) {
-                HoldMode.PLAYING -> {
+                HoldMode.PLAYING, HoldMode.TAPPED -> {
                     val position = playback?.currentPositionMs()?.toFloat()
                     // 위치는 앞으로만 간다. 건너뛴 직후 예전 위치가 늦게 와도 글자가 뒤로 빠지지 않게.
                     if (position != null) head = maxOf(head, position.coerceAtMost(spanEnd.toFloat()))
@@ -143,6 +166,8 @@ internal fun ScriptScreen(
                         head = spanEnd.toFloat()
                         playback?.pause()
                         pausedAtEnd = true
+                        // 눌러서 들은 경우는 누르고 있는 손이 없다. 끝까지 들었으면 바로 되감는다.
+                        if (mode == HoldMode.TAPPED) mode = HoldMode.REWINDING
                     }
                 }
                 HoldMode.REWINDING -> {
@@ -208,7 +233,7 @@ internal fun ScriptScreen(
                     isResume = position == resumeIndex,
                     showTransliteration = showTransliteration,
                     holdable = hasSource && playback != null,
-                    holding = active == position && mode == HoldMode.PLAYING,
+                    holding = active == position && (mode == HoldMode.PLAYING || mode == HoldMode.TAPPED),
                     filledChars = if (active == position) {
                         WordTimeline.filledChars(WordTimeline.build(sentence), head)
                     } else {
@@ -216,6 +241,7 @@ internal fun ScriptScreen(
                     },
                     onPress = { press(position, sentence) },
                     onRelease = ::release,
+                    onTapChar = { charIndex -> tap(position, sentence, charIndex) },
                 )
                 HorizontalDivider()
             }
@@ -241,7 +267,7 @@ private fun AlignmentNotice(
                 aligning -> status ?: "단어 시각을 맞추는 중…"
                 status != null -> status
                 missingWords > 0 -> "단어 시각이 없는 문장 ${missingWords}개는 글자 수로 맞춰 칠합니다."
-                else -> "🎧를 꾹 누르면 들으면서 글자가 칠해지고, 떼면 2배로 되감깁니다."
+                else -> "🎧를 꾹 누르면 들으면서 글자가 칠해지고, 떼면 2배로 되감깁니다. 문장의 단어를 누르면 거기서부터 들려줍니다."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -265,7 +291,10 @@ private fun SentenceRow(
     filledChars: Float?,
     onPress: () -> Unit,
     onRelease: () -> Unit,
+    onTapChar: (Int) -> Unit,
 ) {
+    // 누른 위치가 문장의 몇 번째 글자인지 알려면 글자 배치가 필요하다.
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -292,7 +321,23 @@ private fun SentenceRow(
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (isResume) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.padding(top = 2.dp),
+                onTextLayout = { layout = it },
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .then(
+                        if (holdable) {
+                            // 문장의 한 곳을 누르면 거기서부터 듣는다. 스크롤하는 손길은 누름으로 치지 않는다.
+                            Modifier.pointerInput(sentence.text) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        layout?.let { onTapChar(it.getOffsetForPosition(offset)) }
+                                    },
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             )
             val transliteration = sentence.transliterationKo
             if (showTransliteration && transliteration != null) {

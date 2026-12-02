@@ -116,6 +116,16 @@ public object WordTimeline {
         return filled
     }
 
+    /**
+     * 문장의 [charIndex]번째 글자를 눌렀을 때 들려주기 시작할 시각 — 그 글자가 든 단어의 시작.
+     * 띄어쓰기를 눌렀으면 바로 뒤 단어, 문장 끝을 넘으면 마지막 단어.
+     */
+    public fun timeAtChar(timeline: List<TokenTiming>, charIndex: Int): Int? {
+        if (timeline.isEmpty()) return null
+        val token = timeline.firstOrNull { charIndex < it.charEnd } ?: timeline.last()
+        return token.startMs
+    }
+
     private fun proportional(sentence: Sentence, ranges: List<IntRange>): List<TokenTiming> {
         val length = sentence.text.length.coerceAtLeast(1)
         val duration = (sentence.endMs - sentence.startMs).coerceAtLeast(0)

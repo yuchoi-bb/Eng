@@ -84,4 +84,20 @@ class WordTimelineTest {
         )
         assertEquals(900 to 2300, WordTimeline.span(s))
     }
+
+    @Test
+    fun `누른 글자가 든 단어의 시작부터 들려준다`() {
+        val s = sentence(0, text = text, startMs = 0, endMs = 3000).copy(
+            words = listOf(
+                WordTiming("I", 0, 200),
+                WordTiming("love", 1000, 1400),
+                WordTiming("running", 2000, 3000),
+            ),
+        )
+        val timeline = WordTimeline.build(s)
+        assertEquals(1000, WordTimeline.timeAtChar(timeline, 4))   // "love"의 'v'
+        assertEquals(1000, WordTimeline.timeAtChar(timeline, 1))   // "I" 뒤 띄어쓰기 → 다음 단어
+        assertEquals(2000, WordTimeline.timeAtChar(timeline, 99))  // 끝을 넘으면 마지막 단어
+        assertEquals(null, WordTimeline.timeAtChar(emptyList(), 0))
+    }
 }
